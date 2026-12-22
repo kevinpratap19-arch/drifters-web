@@ -1,0 +1,70 @@
+name: Publish page
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: 1 - Test the page
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that index.html is here
+        run: |
+          if [ ! -f index.html ]; then
+            echo "::error::There is no index.html at the top of this repository. The page must be named exactly index.html. Found: $(ls *.html 2>/dev/null | tr '\n' ' ')"
+            exit 1
+          fi
+          grep -q 'drifters-min-native' index.html || { echo "::error::index.html doesn't look like the Drifters page"; exit 1; }
+      - name: Get the test browser
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.49.1
+          command -v google-chrome || npx playwright install --with-deps chromium
+      - name: Tracking engine
+        run: node tests/engine.test.mjs
+      - name: App features and self-tests
+        run: node tests/combo.test.mjs
+      - name: Inside the Android app (simulated)
+        run: node tests/apk-bridge.test.mjs
+      - name: Self-update handling
+        run: node tests/apk-update.test.mjs
+      - name: Fixed problems stay fixed
+        run: node tests/behaviour.test.mjs
+      - name: Old data still opens
+        run: node tests/upgrade.test.mjs
+
+  publish:
+    name: 2 - Sign and publish
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      TZ: Asia/Kolkata
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sign
+        env:
+          PAGE_SIGNING_KEY: ${{ secrets.PAGE_SIGNING_KEY }}
+        run: |
+          git fetch --depth 1 origin live 2>/dev/null && git show FETCH_HEAD:update.json > /tmp/live.json 2>/dev/null || rm -f /tmp/live.json
+          node tools/sign.mjs index.html out /tmp/live.json
+      - name: Publish to the "live" branch
+        run: |
+          cd out
+          git init -q -b live
+          git add -A
+          git -c user.name="Drifters publisher" -c user.email="actions@users.noreply.github.com" commit -q -m "Page $(cat ../out-build.txt)"
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" live
+          echo "### Version $(cat ../out-build.txt) is live" >> "$GITHUB_STEP_SUMMARY"
